@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 import numpy as np
 
+from . import wang_localizer
+
 EDGE_SIZE = 18
 
 
@@ -20,12 +22,12 @@ class Config:
     pinning: float = 2.0
     filter_lambda: float = 1.0
     observer_gamma: float = 0.2
-    history_gain: float = 2000.0
+    history_gain: float = 200.0
     adaptation_gain: float = 0.3
     barrier_A: float = 0.5
     barrier_B: float = 0.1
     safe_distance: float = 0.45
-    outer_radius: float = 12.0
+    outer_radius: float = 6.0
     dt: float = 0.005
     duration: float = 240.0
     output_period: float = 0.1
@@ -36,6 +38,7 @@ class Config:
     acceleration_compensation: bool = True
     seed: int = 20260916
     beta: float = 0.05  # Retained for compatibility with the original parameter set.
+    matched_update: bool = True
     history_enabled: bool = True  # False is an explicitly labelled ablation.
     history_mode: str = (
         "retained"  # "instantaneous" keeps ell but uses only the current regressor.
@@ -72,8 +75,8 @@ class Config:
             raise ValueError("require 0 < safe_distance < outer_radius")
         if self.mu2 <= 1:
             raise ValueError("final differentiator coefficient must exceed the jerk bound")
-        if self.history_mode not in ("retained", "instantaneous"):
-            raise ValueError("history_mode must be retained or instantaneous")
+        if self.history_mode not in ("retained", "instantaneous", "wang_localizer"):
+            raise ValueError("history_mode must be retained, instantaneous, or wang_localizer")
 
     @property
     def effective_history_gain(self):
@@ -133,41 +136,13 @@ def controller_rhs(t, cfg, frame, shat, edge_state, initial_ranges, edges, sourc
     their values do not enter the parameter correction, whose gain ell is kept.
     """
     D = incidence(len(shat), edges)
-    phi, rho, z, xi, Phi, G, h, theta = split_edges(edge_state)
     nu = D.T @ frame.velocities
     _, omega = barrier(frame.ranges, cfg)
-    qhat = xi + np.einsum("mij,mj->mi", Phi, theta)
-    Y = (
-        0.5
-        * (
-            frame.ranges**2
-            - np.exp(-cfg.filter_lambda * t) * initial_ranges**2
-            - cfg.filter_lambda * rho
-        )
-        + z
-    )
-    psi = np.einsum("mji,mj->mi", Phi, phi)
-    Z = Y - np.einsum("mi,mi->m", phi, xi)
-    edot = np.empty_like(edge_state)
-    edot[:, :2] = -cfg.filter_lambda * phi + nu
-    edot[:, 2] = -cfg.filter_lambda * rho + frame.ranges**2
-    edot[:, 3] = -cfg.filter_lambda * z + np.einsum("mi,mi->m", nu, phi)
-    edot[:, 4:6] = nu - cfg.observer_gamma * phi * (np.einsum("mi,mi->m", phi, xi) - Y)[:, None]
-    edot[:, 6:10] = (-cfg.observer_gamma * np.einsum("mi,mj,mjk->mik", phi, phi, Phi)).reshape(
-        -1, 4
-    )
-    edot[:, 10:14] = np.einsum("mi,mj->mij", psi, psi).reshape(-1, 4)
-    edot[:, 14:16] = psi * Z[:, None]
-    if cfg.history_mode == "instantaneous":
-        correction = (
-            cfg.effective_history_gain * psi * (Z - np.einsum("mi,mi->m", psi, theta))[:, None]
-        )
+    if cfg.history_mode == "wang_localizer":
+        edot, qhat = wang_localizer.localization_rhs(edge_state, frame.ranges, initial_ranges, nu)
     else:
-        correction = cfg.effective_history_gain * (h - np.einsum("mij,mj->mi", G, theta))
-    edot[:, 16:18] = cfg.adaptation_gain * (
-        correction + omega[:, None] * np.einsum("mji,mj->mi", Phi, nu)
-    )
-    # Ideal, delay-free network broadcast from the designated source.
+        edot, qhat = joint_edge_rhs(t, cfg, edge_state, initial_ranges, frame.ranges, nu, omega)
+    # In the distance-graph experiment, vbar and abar contain one estimate per robot.
     eta = cfg.communication_weight * D @ (D.T @ shat + qhat)
     eta[source] += cfg.pinning * (shat[source] - frame.source_relative)
     shdot = vbar - frame.velocities - cfg.ks * eta
@@ -175,3 +150,33 @@ def controller_rhs(t, cfg, frame, shat, edge_state, initial_ranges, edges, sourc
     if cfg.acceleration_compensation:
         u = u + abar
     return u, shdot, edot, qhat, vbar
+
+
+def joint_edge_rhs(t, cfg, edge_state, initial_ranges, ranges, nu, omega):
+    phi, rho, z, xi, Phi, G, h, theta = split_edges(edge_state)
+    qhat = xi + np.einsum("mij,mj->mi", Phi, theta)
+    Y = .5*(ranges**2 -
+            np.exp(-cfg.filter_lambda*t)*initial_ranges**2 -
+            cfg.filter_lambda*rho) + z
+    psi = np.einsum("mji,mj->mi", Phi, phi)
+    Z = Y - np.einsum("mi,mi->m", phi, xi)
+    edot = np.empty_like(edge_state)
+    edot[:, :2] = -cfg.filter_lambda*phi + nu
+    edot[:, 2] = -cfg.filter_lambda*rho + ranges**2
+    edot[:, 3] = -cfg.filter_lambda*z + np.einsum("mi,mi->m", nu, phi)
+    edot[:, 4:6] = nu - cfg.observer_gamma*phi*(
+        np.einsum("mi,mi->m", phi, xi)-Y)[:, None]
+    edot[:, 6:10] = (-cfg.observer_gamma*np.einsum(
+        "mi,mj,mjk->mik", phi, phi, Phi)).reshape(-1, 4)
+    edot[:, 10:14] = np.einsum("mi,mj->mij", psi, psi).reshape(-1, 4)
+    edot[:, 14:16] = psi*Z[:, None]
+    if cfg.history_mode == "instantaneous":
+        correction = cfg.effective_history_gain*psi*(
+            Z-np.einsum("mi,mi->m", psi, theta))[:, None]
+    else:
+        correction = cfg.effective_history_gain*(
+            h-np.einsum("mij,mj->mi", G, theta))
+    if cfg.matched_update:
+        correction = correction + omega[:, None]*np.einsum("mji,mj->mi", Phi, nu)
+    edot[:, 16:18] = cfg.adaptation_gain*correction
+    return edot, qhat

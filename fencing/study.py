@@ -134,6 +134,7 @@ class RangeSimulator:
             {
                 "time": t,
                 "localization_max": float(np.max(np.linalg.norm(qhat - q, axis=1))),
+                "localization_mean": float(np.mean(np.linalg.norm(qhat - q, axis=1))),
                 "observer_max": float(np.max(np.linalg.norm(shat + p - p0, axis=1))),
                 "speed_max": float(np.max(np.linalg.norm(velocity_error, axis=1))),
                 "broadcast_error": float(np.linalg.norm(vbar - v0)),
@@ -229,6 +230,7 @@ class PublishedSimulator:
             separation_weight=c.barrier_A,
             cohesion_weight=c.barrier_B,
             jerk_bound=c.Lj,
+            mu0=c.mu0, mu1=c.mu1, mu2=c.mu2,
         )
         measured_p = p + self.noise.at(0.0)[3]
         target = complex_target(0.0)[0] + self.noise.at(0.0)[2]
@@ -278,6 +280,7 @@ class PublishedSimulator:
             active_nodes=self.n,
             active_edges=len(self.pairs),
             localization_max=float("nan"),
+            localization_mean=float("nan"),
             observer_max=float(np.max(np.linalg.norm(phat - p0, axis=1))),
             speed_max=float(np.max(np.linalg.norm(v - v0, axis=1))),
             broadcast_error=float(np.linalg.norm(self.z1 - v0)),
@@ -377,17 +380,27 @@ class PublishedSimulator:
                 "R_e": c.outer_radius,
                 "sampling": "Initial point and every integration endpoint; not continuous extrema.",
             },
-            "not_applicable_metrics": ["localization_max", "edge_state", "chi"],
+            "not_applicable_metrics": ["localization_max", "localization_mean", "edge_state", "chi"],
             "runtime_seconds": time.perf_counter() - start,
             "scope": "Published global-position controller on common noisy plant; no exact target velocity or acceleration is used.",
         }
         return summary, arrays, self.record
 
 
-def run_study_case(case, cfg, output):
-    if case not in ("proposed", "current_only", "published_global"):
+STUDY_CASES = ('proposed', 'current_only', 'no_match', 'published_global', 'wang_localizer')
+
+
+def case_config(case, cfg):
+    if case not in STUDY_CASES:
         raise ValueError(case)
-    cfg = replace(cfg, history_mode="instantaneous" if case == "current_only" else "retained")
+    if case == 'wang_localizer':
+        return replace(cfg, history_mode='wang_localizer', matched_update=False)
+    return replace(cfg, history_mode='instantaneous' if case == 'current_only' else 'retained',
+                   matched_update=case != 'no_match')
+
+
+def run_study_case(case, cfg, output):
+    cfg = case_config(case, cfg)
     if cfg.events:
         from .event_simulation import EventSimulation
         sim = EventSimulation(case, cfg)
@@ -411,5 +424,14 @@ def run_study_case(case, cfg, output):
             "exception": repr(exc),
             "last_saved_time": float(times[-1]) if len(times) else None,
         }
+        if hasattr(sim, "barrier_stop"):
+            failure["barrier_stop"] = sim.barrier_stop
+        if cfg.events and sim.samples.get("time"):
+            from .event_metrics import event_output
+            prefix = {name: np.asarray(values) for name, values in sim.samples.items()}
+            stats, records = event_output(case, prefix, cfg)
+            failure["prefix_performance"] = json_ready(stats["performance"])
+            failure["prefix_safety"] = json_ready(stats["safety"])
+            save_case(out/"prefix", cfg, json_ready(stats), prefix, records)
         (out / "failure.json").write_text(json.dumps(failure, indent=2) + "\n", encoding="utf-8")
         raise

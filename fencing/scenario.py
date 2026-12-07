@@ -10,6 +10,11 @@ from .core import Config
 class StudyConfig(Config):
     robots: int = 6
     events: bool = True
+    communication_edges: tuple | None = None
+    range_join: float | None = None
+    range_release: float | None = None
+    velocity_consensus_gain: float = 0.2
+    acceleration_consensus_gain: float = 0.04
     sensor_rate: float = 30.0
     range_std: float = 0.1
     velocity_std: float = 0.05
@@ -21,6 +26,22 @@ class StudyConfig(Config):
 
     def __post_init__(self):
         super().__post_init__()
+        if self.range_join is not None or self.range_release is not None:
+            if self.communication_edges is not None:
+                raise ValueError("Distance graph considers all pairs; omit communication_edges")
+            if self.range_join is None or self.range_release is None or not (
+                    self.safe_distance < self.range_join < self.range_release < self.outer_radius):
+                raise ValueError('Distance graph requires ds < range_join < range_release < Ds')
+        if self.communication_edges is not None or self.range_join is not None:
+            if not self.events:
+                raise ValueError('Configured networks require the scheduled-event runner')
+            if not self.velocity_consensus_gain > 0 or not self.acceleration_consensus_gain > self.Lj:
+                raise ValueError('Consensus gains require kappa_v > 0 and kappa_a > Lj')
+        if self.communication_edges is not None:
+            pairs = [tuple(e) for e in self.communication_edges]
+            if (not pairs or len(set(pairs)) != len(pairs)
+                    or any(len(e)!=2 or not 1<=e[0]<e[1]<=self.robots for e in pairs)):
+                raise ValueError('List distinct one-based undirected edges with increasing endpoints')
         if self.robots != 6:
             raise ValueError("the registered comparison uses six robots")
         for field in (

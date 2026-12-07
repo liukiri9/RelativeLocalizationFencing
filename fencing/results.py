@@ -9,6 +9,7 @@ import numpy as np
 
 PERFORMANCE_METRICS = (
     "localization_max",
+    "localization_mean",
     "observer_max",
     "speed_max",
     "broadcast_error",
@@ -35,7 +36,7 @@ def common_performance(records, arrays, cfg):
         "target_path_length": float(
             np.sum(np.linalg.norm(np.diff(arrays["target_position"], axis=0), axis=1))
         ),
-        "aggregation": "Arithmetic mean over all saved times including t=0; E_q/E_s/E_v are maxima over edges/robots at each time.",
+        "aggregation": "Arithmetic means over saved times including t=0. localization_max and localization_mean use the maximum and mean edge error at each time.",
         "sample_count": len(t),
         "sample_period_seconds": cfg.output_period,
     }

@@ -118,7 +118,7 @@ def unpack(state):
     return values[:, :2], values[:, 2:4], values[:, 4], values[:, 5], values[:, 6:8]
 
 
-def interaction(measured_positions, cfg):
+def interaction(measured_positions, cfg, eligible=None):
     """Eq. (36): symmetric range-limited inverse-distance repulsion.
 
     ``adjacency`` has unit weights for measured distances strictly below r.
@@ -129,7 +129,7 @@ def interaction(measured_positions, cfg):
     n = len(positions)
     relative = positions[:, None, :] - positions[None, :, :]
     distance = np.linalg.norm(relative, axis=2)
-    off_diagonal = ~np.eye(n, dtype=bool)
+    off_diagonal = ~np.eye(n, dtype=bool) if eligible is None else eligible
     if np.any(distance[off_diagonal] <= cfg.safe_distance):
         raise ValueError("published baseline measured separation reached d")
     active = off_diagonal & (distance < cfg.outer_radius)
@@ -174,6 +174,7 @@ def rhs(
     source_acceleration_estimate,
     cfg,
     source=0,
+    eligible=None,
 ):
     """Return ``(acceleration_command, flat_state_derivative)``.
 
@@ -183,7 +184,7 @@ def rhs(
     """
     positions = np.asarray(measured_global_positions, dtype=float)
     phat, ahat, _, _, kappa = unpack(state)
-    phi, adjacency = interaction(positions, cfg)
+    phi, adjacency = interaction(positions, cfg, eligible)
     dp, da, dtheta, drho = observer_rhs(
         t,
         state,
