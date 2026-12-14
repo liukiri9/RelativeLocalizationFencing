@@ -118,7 +118,7 @@ class EventSimulation:
                 raise ValueError('Active graph is disconnected in this study')
 
     def step_motion_observer(self):
-        """Simultaneous explicit Eq. (16) step from one-hop messages at the old sample."""
+        """Update Eq. (14) at all active nodes using the previous one-hop messages."""
         vhat, ahat = self.node_velocity, self.node_acceleration
         rv = self.laplacian @ vhat
         ra = self.laplacian @ ahat

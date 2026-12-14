@@ -87,7 +87,7 @@ def run(spec, step, matched=True):
         data.append(np.r_[t, d, speed, repulsion, attraction, eig])
         if k == steps:
             break
-        # Eq. (16), simultaneous one-hop node updates. Source measurements only enter its pin.
+        # Eq. (14) updates all nodes simultaneously, with source measurements at node 1.
         rv, ra = L @ vhat, L @ ahat
         rv[0] += cfg.pinning*(vhat[0]-z1)
         ra[0] += cfg.pinning*(ahat[0]-z2)
